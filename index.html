@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./js/monitoring.js" data-app="Procurement Overview"></script>
 <script src="https://cdn.jsdelivr.net/npm/monday-sdk-js@0.5.5/dist/main.js"></script>
 <style>
   @import url('https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap');
@@ -59,6 +60,23 @@
 
 <script>
 var monday = mondaySdk();
+// Error monitoring lives in js/monitoring.js (loaded first in the page head).
+// If that file ever fails to load, these do-nothing stand-ins keep the app working.
+var AM = window.AppMonitoring || {
+  attach: function () {},
+  wrapApiCall: function (p) { return p; },
+  reportApiFailure: function (e) { return e; },
+  reportLoadFailure: function () {},
+  report: function () {},
+};
+AM.attach(monday);
+// Three optional look-ups below carry on without their data when monday sends back an
+// "errors" reply. Keep that behaviour, but report the problem so it is not silent.
+function noteApiErrors(res) {
+  if (res && res.errors && res.errors.length) {
+    AM.reportApiFailure(new Error(res.errors.map(function (e) { return e.message; }).join('; ')));
+  }
+}
 
 // ---------- column IDs ----------
 var COL_STATUS = "color_mm6hr2dz";
@@ -250,8 +268,8 @@ var chunk = function (arr, n) {
   return out;
 };
 var apiOrThrow = async function (query, variables) {
-  var res = await monday.api(query, { variables: variables });
-  if (res.errors) throw new Error(res.errors.map(function (e) { return e.message; }).join('; '));
+  var res = await AM.wrapApiCall(monday.api(query, { variables: variables }));
+  if (res.errors) throw AM.reportApiFailure(new Error(res.errors.map(function (e) { return e.message; }).join('; ')));
   return res.data;
 };
 
@@ -260,7 +278,11 @@ async function resolveProcurementBoardId() {
   // Board View app: the board it's installed on IS the Procurement board.
   var ctx = await monday.get('context');
   var bid = ctx && ctx.data ? (ctx.data.boardId || (ctx.data.boardIds && ctx.data.boardIds[0])) : null;
-  if (!bid) throw new Error('Could not resolve the Procurement board id from the app context — set PROCUREMENT_BOARD_ID.');
+  if (!bid) {
+    var noBoard = new Error('Could not resolve the Procurement board id from the app context — set PROCUREMENT_BOARD_ID.');
+    noBoard.reported = true; // a setup message (view opened outside a board), not an app fault: don't alert
+    throw noBoard;
+  }
   return bid;
 }
 
@@ -336,6 +358,7 @@ async function loadData() {
 
     if (projectIdsToResolve.length) {
       var projRes = await monday.api('query ($itemId: [ID!]) { items(ids: $itemId) { id name } }', { variables: { itemId: projectIdsToResolve } });
+      noteApiErrors(projRes);
       if (!projRes.errors) {
         var projNames = {};
         projRes.data.items.forEach(function (pi) { projNames[pi.id] = pi.name; });
@@ -358,6 +381,7 @@ async function loadData() {
     if (allCoIds.length) {
       var coQuery = 'query ($itemId: [ID!]) { items(ids: $itemId) { id name column_values { id text column { title } ... on MirrorValue { display_value } } } }';
       var coRes = await monday.api(coQuery, { variables: { itemId: allCoIds } });
+      noteApiErrors(coRes);
       if (!coRes.errors) {
         coRes.data.items.forEach(function (it) {
           var bt = {};
@@ -385,6 +409,7 @@ async function loadData() {
     if (allPoIds.length) {
       var poQuery = 'query ($itemId: [ID!]) { items(ids: $itemId) { id name column_values { id text column { title } ... on MirrorValue { display_value } } } }';
       var poRes = await monday.api(poQuery, { variables: { itemId: allPoIds } });
+      noteApiErrors(poRes);
       if (!poRes.errors) {
         poRes.data.items.forEach(function (it) {
           var bt = {};
@@ -540,6 +565,7 @@ async function loadData() {
 
     setState({ loading: false, error: null });
   } catch (err) {
+    AM.reportLoadFailure(err, "Couldn't load procurement data");
     setState({ loading: false, error: (err && err.message) || String(err) });
   }
 }
