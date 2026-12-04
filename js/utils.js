@@ -22,10 +22,10 @@
         var n = parseFloat(String(v).replace(/[^0-9.\-]/g, ""));
         return isNaN(n) ? null : n;
       }
+      // PERF: one reusable formatter (same output as toLocaleString("en-GB")).
+      var NUM_FMT = new Intl.NumberFormat("en-GB");
       function fmtNum(n) {
-        return n == null
-          ? "—"
-          : (Math.round(n * 100) / 100).toLocaleString("en-GB");
+        return n == null ? "—" : NUM_FMT.format(Math.round(n * 100) / 100);
       }
       // Planned Issue ascending — the order the call-offs were raised in.
       function coSort(a, b) {
@@ -47,14 +47,15 @@
           : new Date(s);
         return isNaN(dt.getTime()) ? null : dt; // an Invalid Date is truthy in JS — never let one leak out
       }
+      // PERF: toLocaleDateString(locale, options) builds a new formatter on every call; one
+      // reusable formatter gives identical text.
+      var DATE_FMT = new Intl.DateTimeFormat("en-GB", {
+        day: "numeric",
+        month: "short",
+        year: "2-digit",
+      });
       function fmt(dt) {
-        return dt
-          ? dt.toLocaleDateString("en-GB", {
-              day: "numeric",
-              month: "short",
-              year: "2-digit",
-            })
-          : "—";
+        return dt ? DATE_FMT.format(dt) : "—";
       }
       // toISOString() converts to UTC — since d() builds dates at local midnight, any
       // positive UTC offset (e.g. BST) shifts the serialized date back by one full day.

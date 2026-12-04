@@ -57,6 +57,22 @@
               }),
             };
           });
+        } else if (action === "toggle-row") {
+          var rid = el.dataset.id;
+          setState(function (s) {
+            return { expanded: Object.assign({}, s.expanded, { [rid]: !s.expanded[rid] }) };
+          });
+        } else if (action === "toggle-actions") {
+          setState(function (s) { return { actionsOpen: !s.actionsOpen }; });
+        } else if (action === "actions-all") {
+          var ak = el.dataset.key;
+          setState(function (s) { return { actionsAll: Object.assign({}, s.actionsAll, { [ak]: !s.actionsAll[ak] }) }; });
+        } else if (action === "toggle-closed") {
+          setState(function (s) { return { closedOpen: !s.closedOpen }; });
+        } else if (action === "goto-pkg") {
+          goToPackage(el.dataset.id);
+        } else if (action === "download-pdf") {
+          downloadOverviewPdf(el);
         } else if (action === "retry") {
           setState({ loading: true, error: null });
           loadData();
@@ -67,6 +83,11 @@
           setState({ loading: true, error: null });
           loadData();
         }
+      });
+
+      // Package search box: filter as you type.
+      document.addEventListener("input", function (e) {
+        if (e.target.id === "query-input") setState({ query: e.target.value });
       });
 
       document.addEventListener("change", function (e) {
@@ -103,4 +124,70 @@
         },
         true,
       );
+
+      // Remember whether the data-quality list is open (it is a native <details>).
+      document.addEventListener("toggle", function (e) {
+        if (e.target && e.target.dataset && e.target.dataset.details === "quality")
+          state.qualityOpen = e.target.open;
+      }, true);
+
+      // Jump to a package (from Actions or the data-quality list): open its section,
+      // expand its row and scroll to it.
+      function goToPackage(id) {
+        var r = DATA.filter(function (x) { return String(x.id) === String(id); })[0];
+        if (!r) return;
+        var isClosed = r.groupId === CLOSED_GROUP_ID;
+        var patch = function (s) {
+          var closedMap = Object.assign({}, s.closed);
+          var key = (S[r.st] || S.none).key;
+          closedMap[key] = false;
+          return {
+            filter: s.filter && s.filter !== key ? null : s.filter,
+            closed: closedMap,
+            closedOpen: isClosed ? true : s.closedOpen,
+            expanded: Object.assign({}, s.expanded, { [r.id]: true }),
+          };
+        };
+        setState(patch);
+        var target = document.getElementById("pkg-" + r.id);
+        if (!target && state.query) { setState({ query: "" }); target = document.getElementById("pkg-" + r.id); }
+        if (target) {
+          target.scrollIntoView({ block: "start", behavior: "smooth" });
+          target.classList.add("pr-flash");
+          setTimeout(function () { target.classList.remove("pr-flash"); }, 1600);
+        }
+      }
+
+      // ---------- hover date line on any timeline track ----------
+      var hoverLine = null, hoverLabel = null;
+      var HOVER_FMT = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+      function hideHover() {
+        if (hoverLine) hoverLine.style.display = "none";
+        if (hoverLabel) hoverLabel.style.display = "none";
+      }
+      document.addEventListener("mousemove", function (e) {
+        var track = e.target.closest && e.target.closest(".tl-track[data-lo]");
+        if (!track) return hideHover();
+        var rect = track.getBoundingClientRect();
+        if (!rect.width) return hideHover();
+        var lo = Number(track.dataset.lo), hi = Number(track.dataset.hi);
+        var frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        var day = new Date(lo + frac * (hi - lo));
+        day.setHours(0, 0, 0, 0);
+        if (!hoverLine) {
+          hoverLine = document.createElement("div");
+          hoverLine.className = "tl-hover-line";
+          hoverLabel = document.createElement("div");
+          hoverLabel.className = "tl-hover-label";
+          document.body.appendChild(hoverLine);
+          document.body.appendChild(hoverLabel);
+        }
+        hoverLine.style.cssText = "display:block;left:" + e.clientX + "px;top:" + (rect.top - 3) + "px;height:" + (rect.height + 6) + "px;";
+        hoverLabel.textContent = HOVER_FMT.format(day);
+        hoverLabel.style.display = "block";
+        var lw = hoverLabel.offsetWidth;
+        hoverLabel.style.left = Math.max(4, Math.min(window.innerWidth - lw - 4, e.clientX - lw / 2)) + "px";
+        hoverLabel.style.top = Math.max(4, rect.top - 26) + "px";
+      });
+      document.addEventListener("scroll", hideHover, true);
 
