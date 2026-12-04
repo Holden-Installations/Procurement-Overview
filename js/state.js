@@ -14,11 +14,18 @@
       // `open` (supplier breakdown), so a filter change or re-render never collapses it.
       var state = {
         pkg: "all",
+        query: "", // package search box (matches code or name, any case)
+        expanded: {}, // compact rows opened into full cards, keyed by package id
+        actionsOpen: false, // Actions section starts collapsed
+        actionsAll: {}, // Actions groups showing every item instead of the first 5
+        closedOpen: false,
+        qualityOpen: false,
         sort: "severity",
         filter: null,
         project: "all",
         pkgGroup: "all",
-        closed: {},
+        // Status sections start collapsed (click a header, or "Expand all", to open).
+        closed: ORDER.reduce(function (o, k) { o[k] = true; return o; }, {}),
         open: {},
         coOpen: {},
         ssCollapsed: {},

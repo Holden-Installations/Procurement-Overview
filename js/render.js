@@ -9,7 +9,16 @@
         return '<i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>';
       }
 
+      // PERF: card HTML is reused while its built card (see buildPkg) is unchanged.
+      var renderCardCache = new WeakMap();
       function renderCard(p) {
+        var hit = renderCardCache.get(p);
+        if (hit !== undefined) return hit;
+        var out = renderCardUncached(p);
+        renderCardCache.set(p, out);
+        return out;
+      }
+      function renderCardUncached(p) {
         var html =
           '<div class="blueprint" style="padding: 16px 20px 18px;">' +
           renderCorners();
@@ -121,7 +130,7 @@
             html += "</div>";
 
             html +=
-              '<div style="position: relative; height: 26px; background: #e6e9ef; border-radius: 4px; overflow: hidden;">';
+              '<div class="tl-track"' + (p.axis ? ' data-lo="' + p.axis.lo + '" data-hi="' + p.axis.hi + '"' : "") + ' style="position: relative; height: 26px; background: #e6e9ef; border-radius: 4px; overflow: hidden;">';
             bar.segs.forEach(function (sg) {
               html +=
                 '<div class="tip-hover" data-tip-title="' +
@@ -212,7 +221,7 @@
                   });
                   html += "</div>";
                   html +=
-                    '<div style="position: relative; height: 12px; background: var(--color-neutral-200); border-radius: 3px;">';
+                    '<div class="tl-track"' + (p.axis ? ' data-lo="' + p.axis.lo + '" data-hi="' + p.axis.hi + '"' : "") + ' style="position: relative; height: 12px; background: var(--color-neutral-200); border-radius: 3px;">';
                   row.segs.forEach(function (sg) {
                     html +=
                       '<div class="tip-hover" data-tip-title="' +
@@ -315,6 +324,130 @@
         return html;
       }
 
+      // ---------- Holden mark (same as the Design Packages Timeline header) ----------
+      var HOLDEN_MARK =
+        '<svg aria-label="Holden" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 361 419" fill="none" style="width: 30px; height: 35px; display: block; color: #c9d2db;"><g stroke="currentColor" stroke-width="14" stroke-linecap="square" stroke-linejoin="miter">' +
+        '<path d="M80 24 31 72v288l49 48 49-48v-96M80 24l49 48v96M31 72l98 96M129 72l-98 96 98 96M31 168l98 96-98 96M31 264l98 96"/>' +
+        '<path d="m278 24-49 48v96m49-144 49 48v288l-49 48-49-48v-96M229 72l98 96M327 72l-98 96 98 96M229 168l98 96-98 96M229 264l98 96"/>' +
+        '<path d="M129 168h100M129 264h100M129 168l100 96M229 168l-100 96"/></g></svg>';
+
+      function attrEsc(s) {
+        return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+      }
+      var PILL_TONES = {
+        red: "background: #e2445c; color: #fff;",
+        orange: "background: #fdab3d; color: #3b2600;",
+        neutral: "background: var(--color-neutral-200); color: var(--color-neutral-800);",
+        green: "background: #00c875; color: #fff;",
+      };
+
+      // ---------- compact package row (click to expand the full card) ----------
+      var rowCache = new WeakMap();
+      function renderRow(p, extraNote) {
+        var expanded = !!state.expanded[p.id];
+        var key = expanded + "|" + (extraNote || "") + "|" + (state.project === "all");
+        var hit = rowCache.get(p);
+        if (hit && hit.key === key) return hit.html;
+
+        var pill;
+        if (!p.hasData) pill = { text: "No timeline", style: PILL_TONES.neutral };
+        else if (p.float < 0) pill = { text: Math.abs(p.float) + "d past critical", style: "background: #e2445c; color: #fff;" };
+        else pill = { text: p.float + "d float", style: "background: " + S[p.statusKey].color + "; color: #fff;" };
+
+        var html = '<div class="pr-pkg' + (expanded ? " open" : "") + '" id="pkg-' + attrEsc(p.id) + '">';
+        html += '<button type="button" class="pr-row" data-action="toggle-row" data-id="' + attrEsc(p.id) + '" aria-expanded="' + expanded + '">';
+        html += '<span class="pr-name">' +
+          (p.code ? '<span class="pr-code">' + esc(p.code) + "</span>" : "") +
+          '<span class="pr-title">' + esc(p.name) + "</span>" +
+          (extraNote ? '<span class="pr-sub">' + esc(extraNote) + "</span>"
+            : state.project === "all" && p.project ? '<span class="pr-sub">' + esc(p.project) + "</span>" : "") +
+          "</span>";
+        if (p.mini) {
+          var m = p.mini;
+          html += '<span class="pr-mini tl-track" data-lo="' + m.lo + '" data-hi="' + m.hi + '" title="' + attrEsc(m.title) + '">';
+          m.segs.forEach(function (sg) { html += '<span class="pr-seg" style="' + sg + '"></span>'; });
+          html += '<span class="pr-rule" style="left:' + m.ccoPct.toFixed(2) + '%"></span>';
+          if (m.todayPct != null) html += '<span class="pr-today" style="left:' + m.todayPct.toFixed(2) + '%"></span>';
+          html += "</span>";
+        } else {
+          html += '<span class="pr-mini pr-mini-empty">' + esc(p.emptyMsg) + "</span>";
+        }
+        html += '<span class="pr-pill" style="' + pill.style + '">' + esc(pill.text) + "</span>";
+        html += '<span class="pr-chev">' + (expanded ? "▾" : "▸") + "</span>";
+        html += "</button>";
+        if (expanded) html += '<div class="pr-card">' + renderCard(p) + "</div>";
+        html += "</div>";
+        rowCache.set(p, { key: key, html: html });
+        return html;
+      }
+
+      function renderActions(a) {
+        var total = a.total;
+        var html = '<div class="blueprint no-break" style="padding: 0; overflow: hidden;">';
+        html += '<button type="button" data-action="toggle-actions" class="pr-section-head" style="background: #1f2a37;">' +
+          '<span style="font-size: 15px; font-weight: 700;">Actions</span><span style="flex: 1;"></span>' +
+          '<span style="font-size: 12.5px; opacity: 0.9;">' + a.buckets.overdue.length + " overdue · " + a.buckets.week.length + " this week · " + a.buckets.month.length + " next 30 days</span>" +
+          '<span style="font-size: 11px;">' + (a.open ? "▾" : "▸") + "</span></button>";
+        if (a.open) {
+          if (!total) {
+            html += '<div style="padding: 14px 16px; font-size: 13px; color: var(--color-neutral-700);">Nothing due in the next 30 days.</div>';
+          }
+          [["overdue", "Overdue"], ["week", "Due in the next 7 days"], ["month", "Due in 8–30 days"]].forEach(function (b) {
+            var list = a.buckets[b[0]];
+            if (!list.length) return;
+            html += '<div class="pr-act-group">' + b[1] + " · " + list.length + "</div>";
+            var showAll = !!state.actionsAll[b[0]];
+            (showAll ? list : list.slice(0, 5)).forEach(function (it) {
+              html += '<button type="button" class="pr-act" data-action="goto-pkg" data-id="' + attrEsc(it.id) + '">' +
+                '<span class="pr-act-what">' + esc(it.what) + "</span>" +
+                '<span class="pr-act-pkg">' + (it.code ? '<b>' + esc(it.code) + "</b> " : "") + esc(it.name) +
+                (it.detail ? ' <span style="color: var(--color-neutral-600);">· ' + esc(it.detail) + "</span>" : "") + "</span>" +
+                '<span class="pr-act-date">' + esc(it.dueText) + "</span>" +
+                '<span class="pr-pill" style="' + PILL_TONES[it.pill.tone] + '">' + esc(it.pill.text) + "</span></button>";
+            });
+            if (list.length > 5)
+              html += '<button type="button" class="pr-more no-pdf" data-action="actions-all" data-key="' + b[0] + '">' +
+                (showAll ? "Show fewer" : "Show all " + list.length) + "</button>";
+          });
+          if (a.later) html += '<div style="padding: 8px 16px 12px; font-size: 12px; color: var(--color-neutral-600);">' + a.later + " more due later than 30 days.</div>";
+        }
+        html += "</div>";
+        return html;
+      }
+
+      function renderQuality(q) {
+        if (!q.count) return "";
+        var html = '<details class="pr-quality no-break"' + (state.qualityOpen ? " open" : "") + ' data-details="quality"><summary>' +
+          q.count + " active package" + (q.count === 1 ? "" : "s") + " can’t show a timeline because data is missing on the boards. Click to see which.</summary>";
+        q.groups.forEach(function (g) {
+          html += '<div class="pr-quality-reason">' + esc(g.reason) + " · " + g.items.length + "</div><ul>";
+          g.items.forEach(function (it) {
+            html += '<li><button type="button" data-action="goto-pkg" data-id="' + attrEsc(it.id) + '">' + esc(it.label) + "</button></li>";
+          });
+          html += "</ul>";
+        });
+        return html + "</details>";
+      }
+
+      function renderClosed(c) {
+        if (!c.count) return "";
+        var html = '<div><button type="button" data-action="toggle-closed" class="pr-section-head" style="background: #6b7280;">' +
+          '<span style="font-size: 15px; font-weight: 700;">Closed packages</span><span style="flex: 1;"></span>' +
+          '<span style="font-size: 12.5px; opacity: 0.92;">' +
+          c.groups.map(function (g) { return g.items.length + " " + (/^PO /.test(g.label) ? g.label : g.label.charAt(0).toLowerCase() + g.label.slice(1)); }).join(" · ") + "</span>" +
+          '<span style="font-size: 13px; font-weight: 600;">' + c.count + (c.count === 1 ? " package" : " packages") + "</span>" +
+          '<span style="font-size: 11px;">' + (c.open ? "▾" : "▸") + "</span></button>";
+        if (c.open) {
+          c.groups.forEach(function (g) {
+            html += '<div class="pr-act-group" style="margin-top: 10px;">' + esc(g.label) + " · " + g.items.length + "</div>";
+            html += '<div class="pr-list">';
+            g.items.forEach(function (it) { html += renderRow(it.p, it.note); });
+            html += "</div>";
+          });
+        }
+        return html + "</div>";
+      }
+
       function render() {
         var root = document.getElementById("root");
 
@@ -336,7 +469,9 @@
         }
 
         var v = computeView();
+        saveTrendSnapshot(v.counts);
         var html = "";
+        var ctl = "height: 34px; padding: 0 10px; font-size: 13px; font-family: var(--font-body); border: 1px solid var(--color-divider); border-radius: 4px; background: #fff; color: var(--color-text);";
 
         if (DEMO) {
           html +=
@@ -346,173 +481,61 @@
             '<span style="font-size: 12.5px; color: var(--color-neutral-800);">Sample packages for previewing the call-off tier. Drop <code>?demo</code> from the URL to load live monday.com data.</span></div>';
         }
 
+        // Header (Holden mark + title, same style as the Design Packages Timeline)
+        var dateText = fmt(TODAY);
         html +=
-          '<div style="display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 14px 24px; border-bottom: 1px solid var(--color-divider); padding-bottom: 14px;">' +
-          '<div style="min-width: 260px;"><div style="font-family: var(--font-heading); font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-neutral-700);">Commercial | Procurement</div>' +
-          '<h1 style="font-size: clamp(22px, 2.4vw, 30px); font-weight: 700; line-height: 1.15; margin: 2px 0 0;">Procurement Package Overview</h1></div>' +
-          '<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">' +
-          '<select id="package-select" style="max-width: 260px; height: 34px; padding: 0 8px; font-size: 13px; letter-spacing: 0; text-transform: none; font-family: var(--font-body); border: 1px solid var(--color-divider); border-radius: 4px; background: #fff; color: var(--color-text);">' +
-          '<option value="all"' +
-          (state.pkg === "all" ? " selected" : "") +
-          ">All packages</option>" +
-          v.packageOptions
-            .map(function (o) {
-              return (
-                '<option value="' +
-                esc(o.value) +
-                '"' +
-                (state.pkg === o.value ? " selected" : "") +
-                ">" +
-                esc(o.label) +
-                "</option>"
-              );
-            })
-            .join("") +
+          '<div class="pr-header">' +
+          '<div style="display: flex; align-items: center; gap: 14px; min-width: 260px;">' + HOLDEN_MARK +
+          '<div><h1 style="font-size: clamp(20px, 2.2vw, 26px); font-weight: 700; line-height: 1.15; margin: 0; color: #1d2730;">Procurement Package Overview</h1>' +
+          '<div style="margin-top: 2px; font-size: 12.5px; font-weight: 500; color: #5f6b76;">Material Orders · ' +
+          esc(state.project === "all" ? "All projects" : state.project) + " · " + esc(dateText) + "</div></div></div>" +
+          '<div class="no-pdf" style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">' +
+          '<input id="query-input" type="search" placeholder="Search packages…" aria-label="Search packages" autocomplete="off" value="' +
+          attrEsc(state.query || "") + '" style="width: 240px; max-width: 100%; ' + ctl + '" />' +
+          '<select id="project-select" aria-label="Project" style="' + ctl + '">' +
+          '<option value="all"' + (state.project === "all" ? " selected" : "") + ">All projects</option>" +
+          v.projectOptions.map(function (name) {
+            return '<option value="' + attrEsc(name) + '"' + (state.project === name ? " selected" : "") + ">" + esc(name) + "</option>";
+          }).join("") +
           "</select>" +
-          '<select id="project-select" style="height: 34px; padding: 0 8px; font-size: 13px; letter-spacing: 0; text-transform: none; font-family: var(--font-body); border: 1px solid var(--color-divider); border-radius: 4px; background: #fff; color: var(--color-text);">' +
-          '<option value="all"' +
-          (state.project === "all" ? " selected" : "") +
-          ">All projects</option>" +
-          v.projectOptions
-            .map(function (name) {
-              return (
-                '<option value="' +
-                esc(name) +
-                '"' +
-                (state.project === name ? " selected" : "") +
-                ">" +
-                esc(name) +
-                "</option>"
-              );
-            })
-            .join("") +
-          "</select>" +
-          '<select id="group-select" style="height: 34px; padding: 0 8px; font-size: 13px; letter-spacing: 0; text-transform: none; font-family: var(--font-body); border: 1px solid var(--color-divider); border-radius: 4px; background: #fff; color: var(--color-text);">' +
-          [
-            ["all", "Active + closed"],
-            ["topics", "Active packages"],
-            ["group_mm5zx8vr", "Closed packages"],
-          ]
-            .map(function (o) {
-              return (
-                '<option value="' +
-                o[0] +
-                '"' +
-                (state.pkgGroup === o[0] ? " selected" : "") +
-                ">" +
-                o[1] +
-                "</option>"
-              );
-            })
-            .join("") +
-          "</select>" +
-          '<label style="display: flex; align-items: center; gap: 7px; font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; font-family: var(--font-heading); color: var(--color-neutral-700);">Sort' +
-          '<select id="sort-select" style="height: 34px; padding: 0 8px; font-size: 13px; letter-spacing: 0; text-transform: none; font-family: var(--font-body); border: 1px solid var(--color-divider); border-radius: 4px; background: #fff; color: var(--color-text);">' +
-          [
-            "severity:Worst status first",
-            "critical:Critical call-off date",
-            "site:Site install date",
-            "float:Least float first",
-            "name:Package name",
-          ]
-            .map(function (o) {
-              var parts = o.split(":");
-              return (
-                '<option value="' +
-                parts[0] +
-                '"' +
-                (state.sort === parts[0] ? " selected" : "") +
-                ">" +
-                parts[1] +
-                "</option>"
-              );
-            })
-            .join("") +
-          "</select></label>" +
-          '<button data-action="toggle-all" style="height: 34px; padding: 0 14px; font-size: 13px; font-weight: 600; border: 1px solid var(--color-divider); border-radius: 4px; background: #fff; color: var(--color-accent); cursor: pointer;">' +
-          v.toggleAllLabel +
-          "</button>" +
-          '<button data-action="refresh" title="Refresh" style="width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--color-divider); border-radius: 6px; background: #fff; color: var(--color-neutral-700); cursor: pointer;">' +
+          '<button data-action="toggle-all" style="' + ctl + ' padding: 0 14px; font-weight: 600; color: var(--color-accent); cursor: pointer;">' + v.toggleAllLabel + "</button>" +
+          '<button data-action="download-pdf" id="pdf-btn" style="' + ctl + ' padding: 0 14px; font-weight: 600; color: var(--color-accent); cursor: pointer;">Download PDF</button>' +
+          '<button data-action="refresh" title="Refresh" aria-label="Refresh" style="width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--color-divider); border-radius: 6px; background: #fff; color: var(--color-neutral-700); cursor: pointer;">' +
           '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5"></path><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path><path d="M8 16H3v5"></path></svg>' +
-          "</button>" +
-          "</div></div>";
+          "</button></div></div>";
 
-        html +=
-          '<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); gap: 12px;">';
+        // Summary tiles with week-on-week trend (Design Packages Timeline style)
+        html += '<div class="pr-tiles no-break">';
         v.stats.forEach(function (s) {
           html +=
-            '<button data-action="filter" data-key="' +
-            s.key +
-            '" style="' +
-            s.style +
-            '">' +
-            '<div style="font-size: 30px; font-weight: 700; line-height: 1;">' +
-            s.count +
-            "</div>" +
-            '<div style="font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; margin-top: 6px; line-height: 1.25;">' +
-            s.label +
-            "</div></button>";
+            '<button class="pr-tile" data-action="filter" data-key="' + s.key + '" style="' + s.style + '">' +
+            (s.trend ? '<span class="pr-trend">' + esc(s.trend.text) + "</span>" : "") +
+            '<span class="pr-tile-num">' + s.count + "</span>" +
+            '<span class="pr-tile-lbl">' + s.label + "</span></button>";
         });
         html += "</div>";
 
-        html +=
-          '<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px;">' +
-          '<div class="blueprint" style="padding: 14px 16px;">' +
-          renderCorners() +
-          '<div style="font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--color-neutral-700); margin-bottom: 10px;">Timeline key</div>' +
-          '<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px 18px;">' +
-          v.legend
-            .map(function (l) {
-              return (
-                '<div style="display: flex; align-items: center; gap: 8px; font-size: 12.5px; line-height: 1.35; min-width: 0; white-space: nowrap;"><span style="width: 20px; height: 10px; border-radius: 2px; flex: none; background: ' +
-                l.swatch +
-                ';"></span><span>' +
-                l.label +
-                "</span></div>"
-              );
-            })
-            .join("") +
-          "</div></div>" +
-          '<div class="blueprint" style="padding: 14px 16px;">' +
-          renderCorners() +
-          '<div style="font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--color-neutral-700); margin-bottom: 10px;">Status codes</div>' +
-          '<div style="display: flex; flex-wrap: wrap; gap: 8px 10px;">' +
-          v.statusKey
-            .map(function (k) {
-              return '<span style="' + k.style + '">' + k.label + "</span>";
-            })
-            .join("") +
-          "</div></div></div>";
+        // One-line timeline key (as in the Design Packages Timeline)
+        html += '<div class="pr-legend no-break">' +
+          v.legend.map(function (l) {
+            return '<span class="pr-legend-item"><span class="pr-legend-dot" style="background: ' + l.swatch + ';"></span>' + l.label + "</span>";
+          }).join("") + "</div>";
 
-        html +=
-          '<div style="display: flex; flex-direction: column; gap: 16px;">';
+        html += renderActions(v.actions);
+        html += renderQuality(v.quality);
+
+        html += '<div style="display: flex; flex-direction: column; gap: 16px;">';
         v.groups.forEach(function (g) {
           html +=
-            '<div><button data-action="toggle-group" data-key="' +
-            g.key +
-            '" style="' +
-            g.headerStyle +
-            '">' +
-            '<span style="font-size: 15px; font-weight: 700; min-width: 0;">' +
-            g.label +
-            "</span>" +
+            '<div><button data-action="toggle-group" data-key="' + g.key + '" style="' + g.headerStyle + '">' +
+            '<span style="font-size: 15px; font-weight: 700; min-width: 0;">' + g.label + "</span>" +
             '<span style="flex: 1;"></span>' +
-            '<span style="font-size: 12.5px; opacity: 0.92; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">' +
-            g.hint +
-            "</span>" +
-            '<span style="font-size: 13px; font-weight: 600; white-space: nowrap; flex: none;">' +
-            g.count +
-            (g.count === 1 ? " package" : " packages") +
-            "</span>" +
-            '<span style="font-size: 11px; flex: none;">' +
-            (g.open ? "▾" : "▸") +
-            "</span></button>";
+            '<span style="font-size: 12.5px; opacity: 0.92; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">' + g.hint + "</span>" +
+            '<span style="font-size: 13px; font-weight: 600; white-space: nowrap; flex: none;">' + g.count + (g.count === 1 ? " package" : " packages") + "</span>" +
+            '<span style="font-size: 11px; flex: none;">' + (g.open ? "▾" : "▸") + "</span></button>";
           if (g.open) {
-            html +=
-              '<div style="display: flex; flex-direction: column; gap: 12px; padding-top: 12px;">';
-            g.packages.forEach(function (p) {
-              html += renderCard(p);
-            });
+            html += '<div class="pr-list" style="margin-top: 8px;">';
+            g.packages.forEach(function (p) { html += renderRow(p); });
             html += "</div>";
           }
           html += "</div>";
@@ -521,27 +544,22 @@
 
         if (v.noResults) {
           html +=
-            '<div class="blueprint" style="padding: 28px; text-align: center;">' +
-            renderCorners() +
+            '<div class="blueprint" style="padding: 28px; text-align: center;">' + renderCorners() +
             '<div style="font-size: 18px; font-weight: 600;">No packages match this filter</div>' +
             '<div style="font-size: 13px; color: var(--color-neutral-700); margin-top: 4px;">Clear the search box or the status filter above.</div></div>';
         }
 
-        html +=
-          '<div style="font-size: 11.5px; color: var(--color-neutral-600); letter-spacing: 0.04em;">' +
-          v.footNote +
-          "</div>";
+        html += renderClosed(v.closed);
 
-        // preserve focus + caret across the re-render (otherwise the filter box
+        html +=
+          '<div style="font-size: 11.5px; color: var(--color-neutral-600); letter-spacing: 0.04em;">' + v.footNote + "</div>";
+
+        // preserve focus + caret across the re-render (otherwise the search box
         // loses focus after every keystroke and only accepts one character)
         var activeId = document.activeElement && document.activeElement.id;
         var caret = null;
         if (activeId === "query-input") {
-          try {
-            caret = document.activeElement.selectionStart;
-          } catch (e) {
-            caret = null;
-          }
+          try { caret = document.activeElement.selectionStart; } catch (e) { caret = null; }
         }
 
         root.innerHTML = html;
@@ -551,11 +569,93 @@
           if (again) {
             again.focus();
             if (caret != null && again.setSelectionRange) {
-              try {
-                again.setSelectionRange(caret, caret);
-              } catch (e) {}
+              try { again.setSelectionRange(caret, caret); } catch (e) {}
             }
           }
+        }
+      }
+
+      // ---------- Download PDF of the overview as shown ----------
+      // html2canvas + jsPDF load on the first click only. Pages are A4 landscape and break
+      // between rows/sections where possible, so a package row isn't cut in half.
+      var PDF_LIBS = [
+        { src: "https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js", ready: function () { return typeof window.html2canvas === "function"; } },
+        { src: "https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js", ready: function () { return !!(window.jspdf && window.jspdf.jsPDF); } },
+      ];
+      function loadPdfLibs() {
+        return Promise.all(PDF_LIBS.map(function (lib) {
+          if (lib.ready()) return null;
+          return new Promise(function (resolve) {
+            var s = document.createElement("script");
+            s.src = lib.src;
+            s.onload = resolve;
+            s.onerror = resolve; // checked below
+            document.head.appendChild(s);
+          });
+        })).then(function () {
+          if (!PDF_LIBS.every(function (l) { return l.ready(); }))
+            throw new Error("The PDF tools could not be loaded (check the internet connection).");
+        });
+      }
+
+      async function downloadOverviewPdf(btn) {
+        if (btn.disabled) return;
+        var label = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "Preparing PDF…";
+        var root = document.getElementById("root");
+        try {
+          await loadPdfLibs();
+          document.body.classList.add("pdf-capture");
+          var rootRect = root.getBoundingClientRect();
+          var scale = rootRect.height * 2 > 30000 ? Math.max(1, 30000 / rootRect.height) : 2;
+          var canvas = await window.html2canvas(root, {
+            scale: scale,
+            backgroundColor: "#f6f7fb",
+            useCORS: true,
+            logging: false,
+            windowWidth: document.documentElement.scrollWidth,
+          });
+          // Places where a page may end: the top of each section, row and block.
+          var ratio = canvas.height / root.getBoundingClientRect().height;
+          var top0 = root.getBoundingClientRect().top;
+          var breaks = Array.prototype.map.call(
+            root.querySelectorAll(":scope > *, .pr-pkg, .pr-list, [data-action='toggle-group'], .pr-act, .pr-act-group"),
+            function (el) { return Math.round((el.getBoundingClientRect().top - top0) * ratio); },
+          ).filter(function (y) { return y > 0; }).sort(function (a, b) { return a - b; });
+
+          var pdf = new window.jspdf.jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+          var pageW = 297, pageH = 210, margin = 8;
+          var contentW = pageW - margin * 2, contentH = pageH - margin * 2;
+          var pxPerMm = canvas.width / contentW;
+          var pagePx = Math.floor(contentH * pxPerMm);
+          var start = 0, first = true;
+          while (start < canvas.height - 2) {
+            var end = Math.min(canvas.height, start + pagePx);
+            if (end < canvas.height) {
+              var best = null;
+              breaks.forEach(function (y) { if (y > start + pagePx * 0.3 && y <= end) best = y; });
+              if (best) end = best;
+            }
+            var slice = document.createElement("canvas");
+            slice.width = canvas.width;
+            slice.height = end - start;
+            slice.getContext("2d").drawImage(canvas, 0, start, canvas.width, end - start, 0, 0, canvas.width, end - start);
+            if (!first) pdf.addPage();
+            pdf.addImage(slice.toDataURL("image/jpeg", 0.92), "JPEG", margin, margin, contentW, (end - start) / pxPerMm);
+            first = false;
+            start = end;
+          }
+          var name = "Procurement Overview - " + (state.project === "all" ? "All projects" : state.project) + " - " + toISODateLocal(TODAY) + ".pdf";
+          pdf.save(name.replace(/[\\/:*?"<>|]/g, "-"));
+        } catch (err) {
+          console.error(err);
+          alert("Couldn't create the PDF: " + ((err && err.message) || err));
+        } finally {
+          document.body.classList.remove("pdf-capture");
+          var b = document.getElementById("pdf-btn") || btn;
+          b.disabled = false;
+          b.textContent = label;
         }
       }
 

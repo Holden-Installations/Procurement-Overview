@@ -10,10 +10,37 @@
           // Unfiltered column_values: Quantity+unit, Call-Offs and Purchase Orders are resolved
           // by title, so the query can't be narrowed to a known id list. The reflection column
           // returns the linked Element AND that Element's parent (Scope) in the same pass.
+          // PERF: the status-label look-up needs nothing else, so in parallel mode it
+          // starts straight away (its result is used exactly as before, further down).
+          var labelsPromise = null;
+          var startLabels = function () {
+            if (!labelsPromise) {
+              labelsPromise = apiOrThrow(
+                'query ($boardId: [ID!]) { boards(ids: $boardId) { columns(ids: ["' +
+                  COL_SUPPLIER_STATUS +
+                  '"]) { settings_str } } }',
+                { boardId: [SUPPLIER_SELECTION_BOARD_ID] },
+              );
+              labelsPromise.catch(function () {}); // handled where it is awaited
+            }
+            return labelsPromise;
+          };
+          if (LOAD_MODE === "parallel") startLabels();
           var procBoardId = await resolveProcurementBoardId();
           var procFields =
             "id name group { id title } column_values { id text column { title } ... on BoardRelationValue { linked_item_ids linked_items { id parent_item { id } } } ... on MirrorValue { display_value } }";
           var procItems = [];
+          var fastItems = null;
+          if (LOAD_MODE === "parallel") {
+            try {
+              fastItems = await fetchProcurementItemsParallel(procBoardId, procFields);
+            } catch (e) {
+              console.warn("Parallel Procurement read failed, using the original page-by-page read:", e);
+              fastItems = null;
+            }
+          }
+          if (fastItems) procItems = fastItems;
+          else {
           var first = await apiOrThrow(
             "query ($boardId: [ID!]) { boards(ids: $boardId) { items_page(limit: 500) { cursor items { " +
               procFields +
@@ -31,6 +58,7 @@
             );
             page = nx.next_items_page;
             procItems = procItems.concat(page.items);
+          }
           }
 
           var procById = {};
@@ -96,11 +124,59 @@
             }
           });
 
+          // PERF: every look-up below depends only on the Procurement items above, so in
+          // parallel mode they are all started now (a few at a time) and their results are
+          // used in exactly the original order further down. "sequential" mode starts each
+          // one at its original point instead, i.e. the original behaviour.
+          var uniq = function (arr, id) { if (arr.indexOf(id) === -1) arr.push(id); };
+          var preCoIds = [], prePoIds = [], preElementIds = [], preScopeIds = [];
+          Object.keys(procById).forEach(function (k) {
+            var pr0 = procById[k];
+            pr0.callOffIds.forEach(function (id) { uniq(preCoIds, id); });
+            pr0.poIds.forEach(function (id) { uniq(prePoIds, id); });
+            (pr0.elementIds || []).forEach(function (eid) { uniq(preElementIds, eid); });
+            if (pr0.scopeId) uniq(preScopeIds, pr0.scopeId);
+          });
+          var PROJ_Q = "query ($itemId: [ID!]) { items(ids: $itemId, limit: 100) { id name } }";
+          var LINKED_Q =
+            "query ($itemId: [ID!]) { items(ids: $itemId, limit: 100) { id name column_values { id text column { title } ... on MirrorValue { display_value } } } }";
+          var EL_Q =
+            'query ($itemId: [ID!]) { items(ids: $itemId, limit: 100) { id name subitems { id name column_values(ids: ["' +
+            [COL_SUPPLIER_STATUS, COL_RFQ_SENT_ACTUAL, COL_SUPPLIER_QUOTE_RECEIVED].join('","') +
+            '"], capabilities: [CALCULATED]) { id text ... on MirrorValue { display_value } ... on BatteryValue { battery_value { key count } is_leaf } } } } }';
+          var SC_COLS = [COL_ISSUE_RFQ_PLANNED, COL_SUBMIT_ANALYSIS_PLANNED, COL_PO_REQUIRED_PLANNED];
+          if (COL_DATE_QUOTE_REQD_PLANNED) SC_COLS.push(COL_DATE_QUOTE_REQD_PLANNED);
+          var SC_Q =
+            'query ($itemId: [ID!]) { items(ids: $itemId, limit: 100) { id group { id } column_values(ids: ["' +
+            SC_COLS.join('","') +
+            '"], capabilities: [CALCULATED]) { id text ... on MirrorValue { display_value } } } }';
+          var once = function (fn) {
+            var p = null;
+            return function () {
+              if (!p) { p = fn(); p.catch(function () {}); }
+              return p;
+            };
+          };
+          var startProj = once(function () { return fetchItemsBatched(PROJ_Q, projectIdsToResolve); });
+          var startCo = once(function () { return fetchItemsBatched(LINKED_Q, preCoIds); });
+          var startPo = once(function () { return fetchItemsBatched(LINKED_Q, prePoIds); });
+          var elChunkList = chunk(preElementIds, 100).map(function (c) {
+            return once(function () { return apiOrThrow(EL_Q, { itemId: c }); });
+          });
+          var scChunkList = chunk(preScopeIds, 100).map(function (c) {
+            return once(function () { return apiOrThrow(SC_Q, { itemId: c }); });
+          });
+          if (LOAD_MODE === "parallel") {
+            if (projectIdsToResolve.length) startProj();
+            if (preCoIds.length) startCo();
+            if (prePoIds.length) startPo();
+            startLabels();
+            elChunkList.forEach(function (f) { f(); });
+            scChunkList.forEach(function (f) { f(); });
+          }
+
           if (projectIdsToResolve.length) {
-            var projRes = await fetchItemsBatched(
-              "query ($itemId: [ID!]) { items(ids: $itemId, limit: 100) { id name } }",
-              projectIdsToResolve,
-            );
+            var projRes = await startProj();
             noteApiErrors(projRes);
             if (!projRes.errors) {
               var projNames = {};
@@ -132,7 +208,7 @@
           if (allCoIds.length) {
             var coQuery =
               "query ($itemId: [ID!]) { items(ids: $itemId, limit: 100) { id name column_values { id text column { title } ... on MirrorValue { display_value } } } }";
-            var coRes = await fetchItemsBatched(coQuery, allCoIds);
+            var coRes = await startCo();
             noteApiErrors(coRes);
             if (!coRes.errors) {
               coRes.data.items.forEach(function (it) {
@@ -178,7 +254,7 @@
           if (allPoIds.length) {
             var poQuery =
               "query ($itemId: [ID!]) { items(ids: $itemId, limit: 100) { id name column_values { id text column { title } ... on MirrorValue { display_value } } } }";
-            var poRes = await fetchItemsBatched(poQuery, allPoIds);
+            var poRes = await startPo();
             noteApiErrors(poRes);
             if (!poRes.errors) {
               poRes.data.items.forEach(function (it) {
@@ -217,12 +293,7 @@
           // same as monday's Status/Color column labels have always worked.
           var STATUS_LABELS = {};
           try {
-            var labelsRes = await apiOrThrow(
-              'query ($boardId: [ID!]) { boards(ids: $boardId) { columns(ids: ["' +
-                COL_SUPPLIER_STATUS +
-                '"]) { settings_str } } }',
-              { boardId: [SUPPLIER_SELECTION_BOARD_ID] },
-            );
+            var labelsRes = await startLabels();
             var settingsStr =
               labelsRes.boards &&
               labelsRes.boards[0] &&
@@ -266,7 +337,7 @@
             ec < eChunks.length;
             ec++
           ) {
-            var elData = await apiOrThrow(elQuery, { itemId: eChunks[ec] });
+            var elData = await elChunkList[ec]();
             elData.items.forEach(function (it) {
               elementById[String(it.id)] = {
                 elementName: it.name,
@@ -306,7 +377,7 @@
             sc < sChunks.length;
             sc++
           ) {
-            var scData = await apiOrThrow(scQuery, { itemId: sChunks[sc] });
+            var scData = await scChunkList[sc]();
             scData.items.forEach(function (it) {
               var cv = {};
               it.column_values.forEach(function (c) {
@@ -325,7 +396,7 @@
           }
 
           // ---------- 4. one DATA entry per Procurement package ----------
-          DATA = procItems.map(function (it) {
+          var freshData = procItems.map(function (it) {
             var pr = procById[it.id];
             var cv = pr.cv;
             var cn = splitCodeName(pr.name);
@@ -428,13 +499,276 @@
             };
           });
 
-          setState({ loading: false, error: null });
+          onLoadSuccess(freshData);
         } catch (err) {
-          AM.reportLoadFailure(err, "Couldn't load procurement data");
-          setState({
-            loading: false,
-            error: (err && err.message) || String(err),
-          });
+          onLoadError(err);
         }
+      }
+
+      // What happens with a finished load. Normally: show it (the original behaviour).
+      // During a refresh behind the saved copy, loadHooks decides instead.
+      var loadHooks = null;
+      var lastFreshData = null;
+      function onLoadSuccess(data) {
+        lastFreshData = data;
+        DATA_IS_FRESH = true;
+        if (loadHooks) return loadHooks.success(data);
+        DATA = data;
+        setState({ loading: false, error: null });
+      }
+      function onLoadError(err) {
+        AM.reportLoadFailure(err, "Couldn't load procurement data");
+        if (loadHooks) return loadHooks.error(err);
+        setState({
+          loading: false,
+          error: (err && err.message) || String(err),
+        });
+      }
+
+      // ---------- PERF diagnostics (console, app frame) ----------
+      // After every load: a [Load timing] line. To compare the original one-at-a-time
+      // loading with the parallel loading on the live board, run:  compareLoadModes()
+      // ---------- SAVED COPY (instant display) ----------
+      // The last successful load is kept in this browser (IndexedDB). When the app opens,
+      // the cards are drawn from it straight away with an "Updating…" note while fresh
+      // data loads from monday. The final view always comes from monday:
+      //  - fresh data the same      -> note disappears
+      //  - fresh data different     -> cards redraw (filters, open cards and scroll kept)
+      //  - fresh load fails         -> red note: you are looking at saved data
+      // Set SAVED_COPY = false to switch this off. Refresh / Retry load fresh as before.
+      var SAVED_COPY = true;
+      var CACHE_VERSION = 1; // bump if the shape of DATA changes
+      var CACHE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+      var CACHE_DB = "holden-procurement-overview";
+
+      function stableJson(o) {
+        return JSON.stringify(o, function (k, v) {
+          return v && typeof v === "object" && !Array.isArray(v) && !(v instanceof Date)
+            ? Object.keys(v).sort().reduce(function (a, k2) { a[k2] = v[k2]; return a; }, {})
+            : v;
+        });
+      }
+      function idbOpen() {
+        return new Promise(function (resolve, reject) {
+          if (!window.indexedDB) return reject(new Error("IndexedDB unavailable"));
+          var req = indexedDB.open(CACHE_DB, 1);
+          req.onupgradeneeded = function () { req.result.createObjectStore("boards"); };
+          req.onsuccess = function () { resolve(req.result); };
+          req.onerror = function () { reject(req.error); };
+          req.onblocked = function () { reject(new Error("IndexedDB blocked")); };
+        });
+      }
+      async function cacheRead(boardId) {
+        try {
+          var rec = await Promise.race([
+            (async function () {
+              var db = await idbOpen();
+              try {
+                return await new Promise(function (resolve, reject) {
+                  var r = db.transaction("boards", "readonly").objectStore("boards").get(String(boardId));
+                  r.onsuccess = function () { resolve(r.result || null); };
+                  r.onerror = function () { reject(r.error); };
+                });
+              } finally { db.close(); }
+            })(),
+            new Promise(function (r) { setTimeout(function () { r(null); }, 1500); }),
+          ]);
+          if (!rec || rec.v !== CACHE_VERSION || !Array.isArray(rec.data)) return null;
+          if (!(Date.now() - rec.savedAt < CACHE_MAX_AGE_MS)) return null;
+          return rec;
+        } catch (e) {
+          return null;
+        }
+      }
+      async function cacheWrite(boardId, data) {
+        try {
+          var db = await idbOpen();
+          try {
+            await new Promise(function (resolve, reject) {
+              var tx = db.transaction("boards", "readwrite");
+              tx.objectStore("boards").put({ v: CACHE_VERSION, savedAt: Date.now(), data: data }, String(boardId));
+              tx.oncomplete = resolve;
+              tx.onerror = function () { reject(tx.error); };
+              tx.onabort = function () { reject(tx.error); };
+            });
+          } finally { db.close(); }
+        } catch (e) {
+          console.warn("Couldn't save the report copy in this browser (instant display skipped next time):", e);
+        }
+      }
+
+      var SAVED_FMT = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+      function savedCopyNote(kind, savedAt, onClick) {
+        var el = document.getElementById("savedCopyNote");
+        if (!kind) { if (el) el.remove(); return; }
+        if (!el) {
+          el = document.createElement("div");
+          el.id = "savedCopyNote";
+          el.setAttribute("role", "status");
+          el.className = "saved-copy-note";
+          document.body.appendChild(el);
+        }
+        el.setAttribute("data-kind", kind);
+        var when = savedAt ? SAVED_FMT.format(new Date(savedAt)) : "";
+        if (kind === "updating") {
+          el.innerHTML = '<span class="saved-copy-spin"></span>Updating from monday… showing data from ' + esc(when);
+        } else {
+          el.innerHTML = "Couldn’t load the latest data from monday. You are looking at saved data from " + esc(when) +
+            '. <button type="button">Try again</button>';
+          var btn = el.querySelector("button");
+          if (btn && onClick) btn.addEventListener("click", onClick);
+        }
+      }
+
+      var loadDataUntimed = loadData;
+      var firstLoadDone = false;
+      loadData = async function () {
+        var t0 = performance.now(), c0 = apiStats.calls, shownMs = null, outcome = "fresh load";
+        var useSaved = SAVED_COPY && !firstLoadDone && !DEMO;
+        firstLoadDone = true;
+        var boardId = null, cached = null;
+        try { boardId = await resolveProcurementBoardId(); } catch (e) { boardId = null; }
+        if (useSaved && boardId) cached = await cacheRead(boardId);
+        lastFreshData = null;
+
+        if (cached) {
+          // 1. Draw the saved copy straight away.
+          DATA = cached.data;
+          DATA_IS_FRESH = false; // trend history is never saved from the saved copy
+          setState({ loading: false, error: null });
+          shownMs = Math.round(performance.now() - t0);
+          savedCopyNote("updating", cached.savedAt);
+          // 2. Fresh data behind it.
+          loadHooks = {
+            success: function (fresh) {
+              if (stableJson(fresh) === stableJson(cached.data)) {
+                DATA = fresh;
+                saveTrendSnapshot(computeView().counts); // now confirmed fresh
+                outcome = "saved copy was up to date";
+              } else {
+                var y = window.scrollY;
+                DATA = fresh;
+                setState({ loading: false, error: null });
+                window.scrollTo(0, y);
+                outcome = "redrawn with newer data";
+              }
+              savedCopyNote(null);
+            },
+            error: function () {
+              outcome = "fresh load failed, saved copy kept on screen";
+              DATA_IS_FRESH = false;
+              savedCopyNote("failed", cached.savedAt, function () {
+                savedCopyNote(null);
+                firstLoadDone = false;
+                loadData();
+              });
+            },
+          };
+          try { await loadDataUntimed(); } finally { loadHooks = null; }
+        } else {
+          await loadDataUntimed();
+        }
+
+        if (lastFreshData && boardId) cacheWrite(boardId, lastFreshData); // no need to wait
+        try {
+          console.info("[Load timing]", {
+            mode: LOAD_MODE,
+            shownFromSavedCopyMs: shownMs,
+            loadMs: Math.round(performance.now() - t0),
+            requests: apiStats.calls - c0,
+            packages: DATA.length,
+            outcome: outcome,
+            error: state.error || null,
+          });
+        } catch (e) { /* diagnostics only */ }
+      };
+
+      window.compareLoadModes = async function (modes) {
+        modes = modes || ["sequential", "parallel"];
+        var keep = LOAD_MODE;
+        var stable = function (o) {
+          return JSON.stringify(o, function (k, v) {
+            return v && typeof v === "object" && !Array.isArray(v) && !(v instanceof Date)
+              ? Object.keys(v).sort().reduce(function (a, k2) { a[k2] = v[k2]; return a; }, {})
+              : v;
+          });
+        };
+        var rows = [], reference = null;
+        try {
+          for (var i = 0; i < modes.length; i++) {
+            LOAD_MODE = modes[i];
+            var c0 = apiStats.calls, t0 = performance.now();
+            await loadDataUntimed();
+            var ms = Math.round(performance.now() - t0);
+            var text = state.error ? null : stable(DATA);
+            if (reference === null) reference = text;
+            rows.push({
+              method: modes[i],
+              loadMs: ms,
+              requests: apiStats.calls - c0,
+              packages: DATA.length,
+              callOffs: DATA.reduce(function (n, p) { return n + (p.callOffs || []).length; }, 0),
+              suppliers: DATA.reduce(function (n, p) { return n + (p.supplierRows || []).length; }, 0),
+              error: state.error || "",
+              sameDataAsOriginal: text !== null && text === reference ? "YES" : "NO - DIFFERENT",
+            });
+          }
+        } finally {
+          LOAD_MODE = keep;
+        }
+        console.table(rows);
+        return rows;
+      };
+
+      // ---------- week-on-week trend for the summary tiles ----------
+      // monday has no history of these counts, so the view keeps one snapshot a day (per
+      // project selection) in monday storage, and compares with the latest snapshot that is
+      // at least 7 days old. Snapshots are only ever taken from fresh monday data.
+      var DATA_IS_FRESH = false;
+      var trendStore = {}; // storage key -> { loading, history }
+      function trendKey() {
+        return "procSummaryHistory:" + (state.project || "all");
+      }
+      function isoDay(dt) {
+        return dt.getFullYear() + "-" + String(dt.getMonth() + 1).padStart(2, "0") + "-" + String(dt.getDate()).padStart(2, "0");
+      }
+      function trendHistory() {
+        if (DEMO) return null;
+        var key = trendKey();
+        var t = trendStore[key];
+        if (t) return t.history;
+        trendStore[key] = { history: null };
+        Promise.resolve()
+          .then(function () { return monday.storage.instance.getItem(key); })
+          .then(function (res) {
+            var v = res && res.data && res.data.value;
+            var h = {};
+            try { h = v ? JSON.parse(v) || {} : {}; } catch (e) { h = {}; }
+            trendStore[key].history = h;
+            if (!state.loading && !state.error) render();
+          })
+          .catch(function () { trendStore[key].history = {}; });
+        return null;
+      }
+      function trendPrevious() {
+        var h = trendHistory();
+        if (!h) return null;
+        var cutoff = isoDay(new Date(TODAY.getTime() - 7 * 86400000));
+        var best = null;
+        Object.keys(h).forEach(function (k) { if (k <= cutoff && (!best || k > best)) best = k; });
+        return best ? h[best] : null;
+      }
+      function saveTrendSnapshot(counts) {
+        if (DEMO || !DATA_IS_FRESH || !counts) return;
+        var key = trendKey(), t = trendStore[key];
+        if (!t || !t.history) return; // wait until the existing history has loaded
+        var today = isoDay(TODAY);
+        if (JSON.stringify(t.history[today]) === JSON.stringify(counts)) return;
+        t.history[today] = counts;
+        var keys = Object.keys(t.history).sort();
+        while (keys.length > 60) delete t.history[keys.shift()];
+        try {
+          monday.storage.instance.setItem(key, JSON.stringify(t.history));
+        } catch (e) { /* trend is optional */ }
       }
 

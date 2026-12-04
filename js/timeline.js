@@ -1,5 +1,21 @@
       // ---------- per-package build (ported from design logic) ----------
+      // PERF: a card only depends on its package data, today's date and its own three
+      // expand/collapse settings, so it is rebuilt only when one of those changes, not on
+      // every click anywhere on the page.
+      var buildPkgCache = new WeakMap();
       function buildPkg(r) {
+        var key =
+          TODAY.getTime() +
+          "|" + (state.ssCollapsed[r.id] !== false) +
+          "|" + !!state.coOpen[r.code || r.name] +
+          "|" + !!state.open[r.code];
+        var hit = buildPkgCache.get(r);
+        if (hit && hit.key === key) return hit.p;
+        var p = buildPkgUncached(r);
+        buildPkgCache.set(r, { key: key, p: p });
+        return p;
+      }
+      function buildPkgUncached(r) {
         var st = S[r.st];
         var plan = d(r.plan),
           pco = d(r.pco),
@@ -123,6 +139,8 @@
           });
           var lo = new Date(Math.min.apply(null, axisEarly) - 6 * 86400000);
           var hi = new Date(Math.max.apply(null, axisLate) + 8 * 86400000);
+          // Hover date line: the card's tracks carry their axis (see render.js).
+          p.axis = { lo: lo.getTime(), hi: hi.getTime() };
           var span = hi - lo;
           var pos = function (dt) {
             return ((dt - lo) / span) * 100;
@@ -684,6 +702,8 @@
           p.bars = [bar1, bar2];
         }
 
+        p.mini = buildMiniBar(r, p);
+
         var open = !!state.open[r.code];
         p.breakdownOpen = open;
         p.breakdownChevron = open ? "▾" : "▸";
@@ -794,3 +814,47 @@
         return p;
       }
 
+      // ---------- compact row: one-line timeline (Supplier Selection → Procurement) ----------
+      // Its own axis (independent of the card's collapse state): RFQ issue → site install,
+      // stretched to cover today, RFQ sent, confirmed delivery and call-off dates.
+      function buildMiniBar(r, p) {
+        if (!p.hasData) return null;
+        var plan = d(r.plan), cco = d(r.cco), site = p.site, act = d(r.act);
+        var poPlaced = r.poPlaced ? d(r.poPlaced) : null;
+        var early = [plan, cco, TODAY], late = [site, TODAY];
+        if (act) early.push(act);
+        if (r.confirmedDelivery && d(r.confirmedDelivery)) late.push(d(r.confirmedDelivery));
+        (r.callOffs || []).forEach(function (co) {
+          [co.plannedIssue, co.actualIssue].forEach(function (s) {
+            var dt = s ? d(s) : null;
+            if (dt) { early.push(dt); late.push(dt); }
+          });
+        });
+        var lo = Math.min.apply(null, early) - 6 * 86400000;
+        var hi = Math.max.apply(null, late) + 8 * 86400000;
+        var pct = function (dt) {
+          return Math.max(0, Math.min(100, ((dt - lo) / (hi - lo)) * 100));
+        };
+        var segs = [];
+        var add = function (a, b, bg, top, h) {
+          if (!a || !b || b <= a) return;
+          var l = pct(a), w = pct(b) - l;
+          if (w > 0)
+            segs.push("left:" + l.toFixed(2) + "%;width:" + w.toFixed(2) + "%;background:" + bg + ";top:" + top + ";height:" + h + ";");
+        };
+        var st = S[r.statusKey] || S.none;
+        add(plan, cco, "linear-gradient(90deg," + SEGC.planned + "," + SEGC.buffer + ")", "0", "100%");
+        add(cco, site, st.block, "0", "100%");
+        // Actual progress strips along the bottom, same colour as the full bars.
+        if (act) add(act, new Date(Math.min(TODAY, cco)), SEGC.done, "auto;bottom:0", "4px");
+        if (poPlaced) add(poPlaced, new Date(Math.min(TODAY, site)), SEGC.done, "auto;bottom:0", "4px");
+        return {
+          lo: lo,
+          hi: hi,
+          segs: segs,
+          todayPct: TODAY >= lo && TODAY <= hi ? pct(TODAY) : null,
+          ccoPct: pct(cco),
+          title:
+            "RFQ " + fmt(plan) + " → critical call-off " + fmt(cco) + " → site install " + fmt(site),
+        };
+      }

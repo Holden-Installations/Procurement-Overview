@@ -3,9 +3,20 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <script src="./js/monitoring.js" data-app="Procurement Overview"></script>
+    <!-- Auto version tag: new on every load, so users always get the latest deployed
+         files straight away (monday's CDN tells browsers to keep files for a year). -->
+    <script>
+      window.__assetVersion = String(Date.now());
+      document.write('<script src="./js/monitoring.js?v=' + window.__assetVersion + '" data-app="Procurement Overview"><\/script>');
+    </script>
     <script src="https://cdn.jsdelivr.net/npm/monday-sdk-js@0.5.5/dist/main.js"></script>
-    <link rel="stylesheet" href="./css/styles.css" />
+    <!-- PERF: font loaded alongside the stylesheet (was an @import inside it) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" />
+    <script>
+      document.write('<link rel="stylesheet" href="./css/styles.css?v=' + window.__assetVersion + '" />');
+    </script>
   </head>
   <body>
     <div id="tooltip">
@@ -25,16 +36,10 @@
       Loading…
     </div>
 
-    <script src="./js/monday-api.js"></script>
-    <script src="./js/utils.js"></script>
-    <script src="./js/config.js"></script>
-    <script src="./js/state.js"></script>
-    <script src="./js/data-loader.js"></script>
-    <script src="./js/timeline.js"></script>
-    <script src="./js/view-model.js"></script>
-    <script src="./js/render.js"></script>
-    <script src="./js/events.js"></script>
-    <script src="./js/demo.js"></script>
-    <script src="./js/app.js"></script>
+    <script>
+      ["monday-api", "utils", "config", "state", "data-loader", "timeline", "view-model", "render", "events", "demo", "app"].forEach(function (name) {
+        document.write('<script src="./js/' + name + '.js?v=' + window.__assetVersion + '"><\/script>');
+      });
+    </script>
   </body>
 </html>
