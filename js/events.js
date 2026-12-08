@@ -174,6 +174,23 @@
         var frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
         var day = new Date(lo + frac * (hi - lo));
         day.setHours(0, 0, 0, 0);
+        // Near a milestone (within 7px)? Snap to it and show its name.
+        var x = e.clientX, names = null;
+        if (track.dataset.marks) {
+          var best = null;
+          track.dataset.marks.split(";").forEach(function (part) {
+            var i = part.indexOf("|");
+            if (i < 0) return;
+            var t = Number(part.slice(0, i)), label = part.slice(i + 1);
+            var mx = rect.left + ((t - lo) / (hi - lo)) * rect.width;
+            var dist = Math.abs(mx - e.clientX);
+            if (dist <= 7) {
+              if (!best || dist < best.dist - 0.5) best = { dist: dist, x: mx, t: t, labels: [label] };
+              else if (Math.abs(t - best.t) < 43200000) best.labels.push(label);
+            }
+          });
+          if (best) { x = best.x; day = new Date(best.t); names = best.labels.join(" + "); }
+        }
         if (!hoverLine) {
           hoverLine = document.createElement("div");
           hoverLine.className = "tl-hover-line";
@@ -182,11 +199,13 @@
           document.body.appendChild(hoverLine);
           document.body.appendChild(hoverLabel);
         }
-        hoverLine.style.cssText = "display:block;left:" + e.clientX + "px;top:" + (rect.top - 3) + "px;height:" + (rect.height + 6) + "px;";
-        hoverLabel.textContent = HOVER_FMT.format(day);
+        hoverLine.style.cssText = "display:block;left:" + x + "px;top:" + (rect.top - 3) + "px;height:" + (rect.height + 6) + "px;";
+        hoverLabel.innerHTML = names
+          ? "<b>" + esc(names) + "</b> · " + esc(HOVER_FMT.format(day))
+          : esc(HOVER_FMT.format(day));
         hoverLabel.style.display = "block";
         var lw = hoverLabel.offsetWidth;
-        hoverLabel.style.left = Math.max(4, Math.min(window.innerWidth - lw - 4, e.clientX - lw / 2)) + "px";
+        hoverLabel.style.left = Math.max(4, Math.min(window.innerWidth - lw - 4, x - lw / 2)) + "px";
         hoverLabel.style.top = Math.max(4, rect.top - 26) + "px";
       });
       document.addEventListener("scroll", hideHover, true);

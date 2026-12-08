@@ -39,13 +39,13 @@
 
       // Why a package has no timeline (same order of checks as the card's message).
       function qualityReason(r, p) {
-        if (p.hasData) return null;
+        if (p.hasData || p.pa) return null; // bars can be drawn from the dates that exist
         if (r.empty && /No linked Supplier Selection/i.test(r.empty)) return "Not linked to a Supplier Selection element";
         if (r.empty && /no parent Scope/i.test(r.empty)) return "Supplier Selection element has no parent Scope";
         if (r.empty && /No planned RFQ/i.test(r.empty)) return "No planned RFQ date on the Scope";
         if (!r.site) return "No Site Install date";
         if (!r.cco) return "No planned PO Required (critical call-off) date on the Scope";
-        return "Missing planned dates";
+        return "Fewer than two dates set (planned or actual)";
       }
 
       // Closed package outcome: was the PO placed by PO Required (or critical call-off)?
@@ -215,11 +215,10 @@
           },
           closed: { groups: closed, count: closedCount, open: !!state.closedOpen },
           legend: [
-            { label: "Bid period · lead time", swatch: SEGC.planned },
-            { label: "Analysis & negotiation", swatch: SEGC.buffer },
-            { label: "Call-off missed", swatch: BEYOND },
-            { label: "Actual progress", swatch: SEGC.done },
-            { label: "Remaining to plan", swatch: "#e6e9ef" },
+            { label: "Supplier selection (planned)", swatch: "linear-gradient(90deg, " + SEGC.planned + ", " + SEGC.buffer + ")" },
+            { label: "PO required → site install (planned, status colour)", swatch: S.mitigation.block },
+            { label: "Actual progress", swatch: "#1565c0" },
+            { label: "Still to come", swatch: "#9ca3af" },
           ],
           statusKey: ORDER.map(function (k) {
             return {
