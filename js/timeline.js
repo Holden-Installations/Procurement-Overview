@@ -702,7 +702,8 @@
           p.bars = [bar1, bar2];
         }
 
-        p.mini = buildMiniBar(r, p);
+        p.pa = buildPlanActual(r);
+        p.callOffList = r.callOffs || [];
 
         var open = !!state.open[r.code];
         p.breakdownOpen = open;
@@ -814,47 +815,132 @@
         return p;
       }
 
-      // ---------- compact row: one-line timeline (Supplier Selection → Procurement) ----------
-      // Its own axis (independent of the card's collapse state): RFQ issue → site install,
-      // stretched to cover today, RFQ sent, confirmed delivery and call-off dates.
-      function buildMiniBar(r, p) {
-        if (!p.hasData) return null;
-        var plan = d(r.plan), cco = d(r.cco), site = p.site, act = d(r.act);
-        var poPlaced = r.poPlaced ? d(r.poPlaced) : null;
-        var early = [plan, cco, TODAY], late = [site, TODAY];
-        if (act) early.push(act);
-        if (r.confirmedDelivery && d(r.confirmedDelivery)) late.push(d(r.confirmedDelivery));
-        (r.callOffs || []).forEach(function (co) {
-          [co.plannedIssue, co.actualIssue].forEach(function (s) {
-            var dt = s ? d(s) : null;
-            if (dt) { early.push(dt); late.push(dt); }
-          });
+      // ---------- planned bar + actual bar (Design Packages style) ----------
+      // Planned: Issue RFQ → Quote required → Analysis for approval → PO required →
+      // Order required → Site install. Actual: RFQ sent → Quote received → Analysis
+      // submitted → PO placed → Order placed. Kept deliberately quiet: one monday blue for
+      // the plan, white lines at each milestone, and an actual bar filled green (on time) or
+      // red (late) up to the last step actually done. Dates are in the hover table.
+      var PA_STEPS = [
+        { key: "rfq", name: "RFQ", plan: "Issue RFQ", act: "RFQ sent" },
+        { key: "quote", name: "Quote", plan: "Quote required", act: "Quote received" },
+        { key: "analysis", name: "Analysis for approval", plan: "Analysis for approval", act: "Analysis submitted" },
+        { key: "po", name: "PO", plan: "PO required", act: "PO placed" },
+        { key: "order", name: "Order", plan: "Order required", act: "Order placed" },
+        { key: "site", name: "Site install", plan: "Site install", act: null },
+      ];
+      // Planned bar: supplier selection (RFQ → PO required) in the green → amber fade, and
+      // PO required → site install in the package's status colour. Actual bar: blue progress
+      // and grey still to come (as in the Design Packages Timeline).
+      var PA_COLORS = {
+        selection: "linear-gradient(90deg, " + SEGC.planned + ", " + SEGC.buffer + ")",
+        done: "#1565c0",
+        remaining: "#9ca3af",
+      };
+      var PA_SELECTION = { rfq: 1, quote: 1, analysis: 1, po: 1 };
+      function buildPlanActual(r) {
+        var agg = r.quoteAgg || {};
+        var planned = {
+          rfq: d(r.plan), quote: d(r.quoteReqd), analysis: d(r.pco), po: d(r.cco),
+          order: d(r.orderRequired), site: d(r.site),
+        };
+        var actual = {
+          rfq: d(r.act),
+          quote: agg.latest ? (agg.latest instanceof Date ? agg.latest : d(agg.latest)) : null,
+          analysis: d(r.analysisActual),
+          po: d(r.decisionActual),
+          order: d(r.orderPlaced),
+        };
+        var all = [TODAY];
+        PA_STEPS.forEach(function (s) {
+          if (planned[s.key]) all.push(planned[s.key]);
+          if (s.act && actual[s.key]) all.push(actual[s.key]);
         });
-        var lo = Math.min.apply(null, early) - 6 * 86400000;
-        var hi = Math.max.apply(null, late) + 8 * 86400000;
-        var pct = function (dt) {
-          return Math.max(0, Math.min(100, ((dt - lo) / (hi - lo)) * 100));
-        };
-        var segs = [];
-        var add = function (a, b, bg, top, h) {
-          if (!a || !b || b <= a) return;
-          var l = pct(a), w = pct(b) - l;
-          if (w > 0)
-            segs.push("left:" + l.toFixed(2) + "%;width:" + w.toFixed(2) + "%;background:" + bg + ";top:" + top + ";height:" + h + ";");
-        };
-        var st = S[r.statusKey] || S.none;
-        add(plan, cco, "linear-gradient(90deg," + SEGC.planned + "," + SEGC.buffer + ")", "0", "100%");
-        add(cco, site, st.block, "0", "100%");
-        // Actual progress strips along the bottom, same colour as the full bars.
-        if (act) add(act, new Date(Math.min(TODAY, cco)), SEGC.done, "auto;bottom:0", "4px");
-        if (poPlaced) add(poPlaced, new Date(Math.min(TODAY, site)), SEGC.done, "auto;bottom:0", "4px");
+        if (all.length < 3) return null; // fewer than two real dates: nothing to draw
+        var lo = Math.min.apply(null, all) - 4 * 86400000;
+        var hi = Math.max.apply(null, all) + 6 * 86400000;
+        var pct = function (dt) { return Math.max(0, Math.min(100, ((dt - lo) / (hi - lo)) * 100)); };
+        var days = function (a, b) { return Math.round((a - b) / 86400000); };
+
+        // One row per milestone for the hover table, plus the "next step".
+        var steps = [], next = null, lastDone = null, anyLate = false;
+        PA_STEPS.forEach(function (s) {
+          var p2 = planned[s.key], a2 = s.act ? actual[s.key] : null, status;
+          if (!s.act) {
+            status = p2 ? { text: days(p2, TODAY) >= 0 ? "in " + days(p2, TODAY) + "d" : "", tone: "muted" } : { text: "", tone: "muted" };
+          } else if (a2) {
+            var late = p2 ? days(a2, p2) : 0;
+            if (late > 0) anyLate = true;
+            status = p2 ? (late > 0 ? { text: late + "d late", tone: "late" } : { text: "On time", tone: "ok" }) : { text: "Done", tone: "ok" };
+            if (!lastDone || a2 >= lastDone.date) lastDone = { date: a2, late: late > 0 };
+          } else if (p2) {
+            var n = days(p2, TODAY);
+            status = n < 0 ? { text: -n + "d overdue", tone: "late" } : { text: "due in " + n + "d", tone: n <= 7 ? "soon" : "muted" };
+            if (!next) next = { label: s.act, n: n };
+          } else {
+            status = { text: "Not done · no planned date", tone: "muted" };
+            if (!next) next = { label: s.act, n: null };
+          }
+          steps.push({ name: s.name, planned: p2, actual: a2, hasActual: !!s.act, status: status });
+        });
+        var start = planned.rfq || actual.rfq || Math.min.apply(null, all.slice(1));
         return {
-          lo: lo,
-          hi: hi,
-          segs: segs,
-          todayPct: TODAY >= lo && TODAY <= hi ? pct(TODAY) : null,
-          ccoPct: pct(cco),
-          title:
-            "RFQ " + fmt(plan) + " → critical call-off " + fmt(cco) + " → site install " + fmt(site),
+          lo: lo, hi: hi, todayPct: pct(TODAY),
+          // Planned bar: each span between consecutive planned dates takes the colour of the
+          // phase it ends in (up to PO required = supplier selection, after = PO → site).
+          plan: (function () {
+            var pts = PA_STEPS.filter(function (s) { return planned[s.key]; })
+              .map(function (s) { return { key: s.key, dt: planned[s.key] }; })
+              .sort(function (x, y) { return x.dt - y.dt; });
+            if (pts.length < 2) return null;
+            // Merge consecutive spans of the same phase so each phase is one block.
+            var statusColor = (S[r.statusKey] || S.none).block;
+            var segs = [];
+            for (var k = 0; k < pts.length - 1; k++) {
+              var l = pct(pts[k].dt), w = pct(pts[k + 1].dt) - l;
+              if (w <= 0) continue;
+              var phase = PA_SELECTION[pts[k + 1].key] ? "selection" : "procurement";
+              var last = segs[segs.length - 1];
+              if (last && last.phase === phase) last.width = l + w - last.left;
+              else segs.push({ phase: phase, left: l, width: w });
+            }
+            segs.forEach(function (sg) { sg.color = sg.phase === "selection" ? PA_COLORS.selection : statusColor; });
+            return { segs: segs, ticks: pts.slice(1, -1).map(function (x) { return pct(x.dt); }) };
+          })(),
+          // Grey "still to come": from the last step done (or the start) to site install.
+          remaining: (function () {
+            var from = lastDone ? lastDone.date : start, to = planned.site || planned.order;
+            if (!(to && to > from)) return null;
+            var tk = PA_STEPS.filter(function (s) { return planned[s.key] && !(s.act && actual[s.key]) && planned[s.key] > from && planned[s.key] < to; })
+              .map(function (s) { return pct(planned[s.key]); });
+            return { left: pct(from), width: pct(to) - pct(from), ticks: tk };
+          })(),
+          actual: lastDone
+            ? { left: pct(start), width: Math.max(0.8, pct(lastDone.date) - pct(start)), color: PA_COLORS.done,
+                // White dividers at each actual date before the latest, like the planned bar.
+                ticks: PA_STEPS.filter(function (s) { return s.act && actual[s.key] && actual[s.key] < lastDone.date && actual[s.key] > start; })
+                  .map(function (s) { return pct(actual[s.key]); }),
+                // Dot only on the latest step done; earlier ones are dividers (above).
+                dots: PA_STEPS.filter(function (s) { return s.act && actual[s.key] && +actual[s.key] === +lastDone.date; }).slice(0, 1).map(function (s) {
+                  var late2 = planned[s.key] && actual[s.key] > planned[s.key];
+                  return { pos: pct(actual[s.key]), late: late2 };
+                }) }
+            : null,
+          steps: steps,
+          // Milestones on each bar, for the hover label (name + date when the mouse is near).
+          planNames: PA_STEPS.filter(function (s) { return planned[s.key]; }).map(function (s) {
+            return { t: +planned[s.key], label: s.plan };
+          }),
+          actNames: PA_STEPS.filter(function (s) { return s.act && actual[s.key]; }).map(function (s) {
+            var late3 = planned[s.key] && actual[s.key] > planned[s.key] ? Math.round((actual[s.key] - planned[s.key]) / 86400000) : 0;
+            return { t: +actual[s.key], label: s.act + (late3 ? " (" + late3 + "d late)" : "") };
+          }),
+          // Next step = the first step not done yet; when every step is done, say so.
+          next: next
+            ? next.n === null
+              ? { text: next.label + " · no planned date", tone: "muted" }
+              : { text: next.label + " · " + (next.n < 0 ? -next.n + "d overdue" : next.n === 0 ? "due today" : "in " + next.n + "d"), tone: next.n < 0 ? "late" : next.n <= 7 ? "soon" : "muted" }
+            : { text: "All steps done", tone: "ok" },
         };
       }
+

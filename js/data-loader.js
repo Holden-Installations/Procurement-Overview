@@ -26,6 +26,20 @@
             return labelsPromise;
           };
           if (LOAD_MODE === "parallel") startLabels();
+          // Bulk Order (Supplier Selection) column list, to find the two "(Actual)" date
+          // columns by title. Optional: if it fails, those actual dates just show as not set.
+          var ssColsPromise = null;
+          var startSsCols = function () {
+            if (!ssColsPromise) {
+              ssColsPromise = apiOrThrow(
+                "query ($boardId: [ID!]) { boards(ids: $boardId) { columns { id title type } } }",
+                { boardId: [SUPPLIER_SELECTION_BOARD_ID] },
+              ).then(function (d0) { return (d0.boards && d0.boards[0] && d0.boards[0].columns) || []; },
+                function (e) { console.warn("Couldn't read the Bulk Order column list:", e); return []; });
+            }
+            return ssColsPromise;
+          };
+          if (LOAD_MODE === "parallel") startSsCols();
           var procBoardId = await resolveProcurementBoardId();
           var procFields =
             "id name group { id title } column_values { id text column { title } ... on BoardRelationValue { linked_item_ids linked_items { id parent_item { id } } } ... on MirrorValue { display_value } }";
@@ -146,6 +160,9 @@
             '"], capabilities: [CALCULATED]) { id text ... on MirrorValue { display_value } ... on BatteryValue { battery_value { key count } is_leaf } } } } }';
           var SC_COLS = [COL_ISSUE_RFQ_PLANNED, COL_SUBMIT_ANALYSIS_PLANNED, COL_PO_REQUIRED_PLANNED];
           if (COL_DATE_QUOTE_REQD_PLANNED) SC_COLS.push(COL_DATE_QUOTE_REQD_PLANNED);
+          var ssActual = findScopeActualColumns(await startSsCols());
+          if (ssActual.analysis) SC_COLS.push(ssActual.analysis.id);
+          if (ssActual.decision) SC_COLS.push(ssActual.decision.id);
           var SC_Q =
             'query ($itemId: [ID!]) { items(ids: $itemId, limit: 100) { id group { id } column_values(ids: ["' +
             SC_COLS.join('","') +
@@ -391,6 +408,8 @@
                   ? txt(cv, COL_DATE_QUOTE_REQD_PLANNED)
                   : null,
                 groupId: it.group ? it.group.id : null,
+                analysisActual: ssActual.analysis ? txt(cv, ssActual.analysis.id) : null,
+                decisionActual: ssActual.decision ? txt(cv, ssActual.decision.id) : null,
               };
             });
           }
@@ -451,6 +470,10 @@
               pco: scope ? scope.pco || null : null,
               cco: scope ? scope.cco || null : null,
               quoteReqd: scope ? scope.quoteReqd || null : null,
+              // Actual dates from Bulk Order: Submit Analysis (Actual) and
+              // Supplier Decision (Actual), shown as "PO placed".
+              analysisActual: scope ? scope.analysisActual || null : null,
+              decisionActual: scope ? scope.decisionActual || null : null,
               act: act,
               quoteAgg: quoteAgg,
               supplierRows: supplierRows,
@@ -537,7 +560,7 @@
       //  - fresh load fails         -> red note: you are looking at saved data
       // Set SAVED_COPY = false to switch this off. Refresh / Retry load fresh as before.
       var SAVED_COPY = true;
-      var CACHE_VERSION = 1; // bump if the shape of DATA changes
+      var CACHE_VERSION = 2; // bump if the shape of DATA changes
       var CACHE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
       var CACHE_DB = "holden-procurement-overview";
 
@@ -770,5 +793,33 @@
         try {
           monday.storage.instance.setItem(key, JSON.stringify(t.history));
         } catch (e) { /* trend is optional */ }
+      }
+
+      // ---------- Bulk Order "(Actual)" columns, found by title ----------
+      // Matches e.g. "Submit Analysis for Approval (Actual)" and "Supplier Decision (Actual)"
+      // in any capitalisation/punctuation. Reported once in the console so the match can be
+      // checked; if a column isn't found, that actual date simply shows as not set.
+      var reportedScopeCols = false;
+      function findScopeActualColumns(cols) {
+        var pickCol = function (must) {
+          var hits = (cols || []).filter(function (c) {
+            var t = normTitle(c.title);
+            return must.every(function (m) { return t.indexOf(m) > -1; }) && t.indexOf("planned") < 0;
+          });
+          var dated = hits.filter(function (c) { return /date|formula|mirror|lookup/.test(c.type || ""); });
+          return (dated[0] || hits[0]) || null;
+        };
+        var found = {
+          analysis: pickCol(["analysis", "actual"]),
+          decision: pickCol(["supplierdecision", "actual"]),
+        };
+        if (!reportedScopeCols) {
+          reportedScopeCols = true;
+          console.info("[Bulk Order actual columns]", {
+            "Submit Analysis (Actual)": found.analysis ? found.analysis.title + " (" + found.analysis.id + ")" : "NOT FOUND",
+            "Supplier Decision (Actual) → PO placed": found.decision ? found.decision.title + " (" + found.decision.id + ")" : "NOT FOUND",
+          });
+        }
+        return found;
       }
 

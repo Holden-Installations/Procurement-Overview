@@ -341,7 +341,89 @@
         green: "background: #00c875; color: #fff;",
       };
 
-      // ---------- compact package row (click to expand the full card) ----------
+
+      // ---------- planned + actual bars in a row ----------
+      // Quiet bars; all dates live in one hover table (Milestone · Planned · Actual · Status).
+      function renderPlanActual(pa) {
+        var track = function (cls, names) {
+          var marks = (names || []).map(function (m) { return m.t + "|" + m.label; }).join(";");
+          return '<span class="pa-bar ' + cls + ' tl-track" data-lo="' + pa.lo + '" data-hi="' + pa.hi + '" data-marks="' + attrEsc(marks) + '">';
+        };
+        var h = '<span class="pa-wrap">';
+        h += '<span class="pa-tag">Planned</span>' + track("pa-planned", pa.planNames);
+        if (pa.plan) {
+          pa.plan.segs.forEach(function (s, i) {
+            var ends = (i === 0 ? "border-top-left-radius:6px;border-bottom-left-radius:6px;" : "") +
+              (i === pa.plan.segs.length - 1 ? "border-top-right-radius:6px;border-bottom-right-radius:6px;" : "");
+            h += '<span class="pa-seg pa-plan-seg" style="' + ends + 'left:' + s.left.toFixed(2) + "%;width:" + s.width.toFixed(2) + "%;background:" + s.color + ';"></span>';
+          });
+          pa.plan.ticks.forEach(function (x) { h += '<span class="pa-tick" style="left:' + x.toFixed(2) + '%"></span>'; });
+        }
+        h += '<span class="pa-today" style="left:' + pa.todayPct.toFixed(2) + '%"></span></span>';
+        h += '<span class="pa-tag">Actual</span>' + track("pa-actual", pa.actNames);
+        if (pa.remaining) {
+          h += '<span class="pa-seg" style="left:' + pa.remaining.left.toFixed(2) + "%;width:" + pa.remaining.width.toFixed(2) + '%;background:#9ca3af;"></span>';
+          (pa.remaining.ticks || []).forEach(function (x) { h += '<span class="pa-tick" style="left:' + x.toFixed(2) + '%"></span>'; });
+        }
+        if (pa.actual) {
+          h += '<span class="pa-seg" style="left:' + pa.actual.left.toFixed(2) + "%;width:" + pa.actual.width.toFixed(2) + "%;background:" + pa.actual.color + ';"></span>';
+          (pa.actual.ticks || []).forEach(function (x) { h += '<span class="pa-tick" style="left:' + x.toFixed(2) + '%"></span>'; });
+          pa.actual.dots.forEach(function (dt) {
+            h += '<span class="pa-dot' + (dt.late ? " late" : "") + '" style="left:' + dt.pos.toFixed(2) + '%"></span>';
+          });
+        }
+        h += '<span class="pa-today" style="left:' + pa.todayPct.toFixed(2) + '%"></span></span>';
+        // Hover table
+        h += '<span class="pa-pop"><span class="pa-pop-grid">' +
+          '<span class="pa-ph">Milestone</span><span class="pa-ph">Planned</span><span class="pa-ph">Actual</span><span class="pa-ph">Status</span>';
+        pa.steps.forEach(function (s) {
+          h += '<span class="pa-pn">' + esc(s.name) + "</span>" +
+            '<span class="pa-pd">' + (s.planned ? esc(fmt(s.planned)) : "—") + "</span>" +
+            '<span class="pa-pd">' + (!s.hasActual ? "" : s.actual ? esc(fmt(s.actual)) : "—") + "</span>" +
+            '<span class="pa-ps ' + s.status.tone + '">' + esc(s.status.text) + "</span>";
+        });
+        h += "</span></span></span>";
+        return h;
+      }
+
+      // ---------- expanded row: call-offs as deliverable cards ----------
+      function renderCallOffCards(p) {
+        var list = p.callOffList || [];
+        if (!list.length)
+          return '<div class="co-empty">No call-offs linked to this package yet.</div>';
+        var html = '<div class="co-grid">';
+        list.forEach(function (co) {
+          var cfg = callOffStatusCfg(co.callOffStatus);
+          var pi = co.plannedIssue ? d(co.plannedIssue) : null;
+          var ai = co.actualIssue ? d(co.actualIssue) : null;
+          var top;
+          if (ai) {
+            var lateBy = pi && ai > pi ? Math.round((ai - pi) / 86400000) : 0;
+            top = lateBy ? { text: "Issued " + lateBy + "d late", cls: "red" } : { text: "Issued", cls: "green" };
+          } else if (pi) {
+            var n = Math.round((pi - TODAY) / 86400000);
+            top = n < 0 ? { text: Math.abs(n) + "d overdue", cls: "red" } : n <= 7 ? { text: n === 0 ? "Due today" : "Due in " + n + "d", cls: "orange" } : { text: "Due in " + n + "d", cls: "neutral" };
+          } else {
+            top = { text: "No planned issue date", cls: "neutral" };
+          }
+          var called = co.qtyCalledOff, recvd = co.qtyReceived;
+          var row = function (k, v, cls) {
+            return '<div class="co-row"><span class="co-k">' + k + '</span><span class="co-v' + (cls ? " " + cls : "") + '">' + v + "</span></div>";
+          };
+          html += '<div class="co-card">' +
+            '<div class="co-top ' + top.cls + '">' + esc(top.text) + "</div>" +
+            '<div class="co-name">' + esc(co.name) + "</div>" +
+            '<div style="margin: 4px 0 8px;"><span style="' + mutedBadge(cfg) + '">' + esc(co.callOffStatus || "No call-off status") + "</span></div>" +
+            row("Planned issue", esc(fmt(pi))) +
+            row("Actual issue", ai ? esc(fmt(ai)) : "Not issued", ai && pi && ai > pi ? "late" : !ai ? "muted" : "") +
+            row("Called off", esc(fmtNum(called))) +
+            row("Received", esc(fmtNum(recvd)) + (called ? ' <span class="co-pct">' + Math.round(((recvd || 0) / called) * 100) + "%</span>" : "")) +
+            "</div>";
+        });
+        return html + "</div>";
+      }
+
+      // ---------- compact package row (click to expand the call-off cards) ----------
       var rowCache = new WeakMap();
       function renderRow(p, extraNote) {
         var expanded = !!state.expanded[p.id];
@@ -350,7 +432,7 @@
         if (hit && hit.key === key) return hit.html;
 
         var pill;
-        if (!p.hasData) pill = { text: "No timeline", style: PILL_TONES.neutral };
+        if (!p.hasData) pill = { text: p.pa ? "No float (dates missing)" : "No timeline", style: PILL_TONES.neutral };
         else if (p.float < 0) pill = { text: Math.abs(p.float) + "d past critical", style: "background: #e2445c; color: #fff;" };
         else pill = { text: p.float + "d float", style: "background: " + S[p.statusKey].color + "; color: #fff;" };
 
@@ -359,23 +441,19 @@
         html += '<span class="pr-name">' +
           (p.code ? '<span class="pr-code">' + esc(p.code) + "</span>" : "") +
           '<span class="pr-title">' + esc(p.name) + "</span>" +
-          (extraNote ? '<span class="pr-sub">' + esc(extraNote) + "</span>"
-            : state.project === "all" && p.project ? '<span class="pr-sub">' + esc(p.project) + "</span>" : "") +
+          (extraNote ? '<span class="pr-sub">' + esc(extraNote) + "</span>" : "") +
           "</span>";
-        if (p.mini) {
-          var m = p.mini;
-          html += '<span class="pr-mini tl-track" data-lo="' + m.lo + '" data-hi="' + m.hi + '" title="' + attrEsc(m.title) + '">';
-          m.segs.forEach(function (sg) { html += '<span class="pr-seg" style="' + sg + '"></span>'; });
-          html += '<span class="pr-rule" style="left:' + m.ccoPct.toFixed(2) + '%"></span>';
-          if (m.todayPct != null) html += '<span class="pr-today" style="left:' + m.todayPct.toFixed(2) + '%"></span>';
-          html += "</span>";
+        if (p.pa) {
+          html += renderPlanActual(p.pa);
         } else {
           html += '<span class="pr-mini pr-mini-empty">' + esc(p.emptyMsg) + "</span>";
         }
+        var nx = p.pa && p.pa.next;
+        html += '<span class="pr-next ' + (nx ? nx.tone : "muted") + '">' + (nx ? (nx.tone === "ok" ? "" : "<b>Next:</b> ") + esc(nx.text) : "") + "</span>";
         html += '<span class="pr-pill" style="' + pill.style + '">' + esc(pill.text) + "</span>";
         html += '<span class="pr-chev">' + (expanded ? "▾" : "▸") + "</span>";
         html += "</button>";
-        if (expanded) html += '<div class="pr-card">' + renderCard(p) + "</div>";
+        if (expanded) html += '<div class="pr-card">' + renderCallOffCards(p) + "</div>";
         html += "</div>";
         rowCache.set(p, { key: key, html: html });
         return html;
