@@ -1,5 +1,7 @@
 
       var monday = mondaySdk();
+      // Pin the monday.com API version so it matches the n8n workflows (handover doc Section 9.1).
+      monday.setApiVersion("2026-07");
       // Error monitoring lives in js/monitoring.js (loaded first in the page head).
       // If that file ever fails to load, these do-nothing stand-ins keep the app working.
       var AM = window.AppMonitoring || {
